@@ -753,17 +753,25 @@ export async function discoverOpenAIModelsList(
 	providerConfig: DiscoveryProviderConfig,
 	ctx: DiscoveryContext,
 ): Promise<Model<Api>[]> {
-	const baseUrl = normalizeOpenAIModelsListBaseUrl(providerConfig.baseUrl);
-	const modelsUrl = `${baseUrl}/models`;
+	const normalizedBaseUrl = normalizeOpenAIModelsListBaseUrl(providerConfig.baseUrl);
+	const configuredBaseUrl = providerConfig.baseUrl?.replace(/\/+$/g, "");
+	// Gateways like orq.ai serve `<base>/models` with no `/v1` prefix, so when
+	// the normalized `/v1` probe fails retry the configured base as-is; the
+	// discovered models keep whichever base actually answered.
+	const candidateBaseUrls =
+		configuredBaseUrl && configuredBaseUrl !== normalizedBaseUrl
+			? [normalizedBaseUrl, configuredBaseUrl]
+			: [normalizedBaseUrl];
 
 	const baseHeaders: Record<string, string> = { ...(providerConfig.headers ?? {}) };
 	let headers = baseHeaders;
 	const timeoutMs = providerConfig.discovery.timeoutMs ?? 10_000;
-	const attempt = async (h: Record<string, string>) => {
+	const attempt = async (base: string, h: Record<string, string>) => {
+		const modelsUrl = `${base}/models`;
 		const nativeMetadataPromise =
 			providerConfig.discovery.type === "lm-studio"
 				? withTimeoutSignal(timeoutMs, signal =>
-						fetchLmStudioNativeModelMetadata(baseUrl, ctx.fetch, { headers: h, signal }),
+						fetchLmStudioNativeModelMetadata(base, ctx.fetch, { headers: h, signal }),
 					)
 				: Promise.resolve(null);
 		const [payload, nativeMetadata] = await Promise.all([
@@ -792,9 +800,24 @@ export async function discoverOpenAIModelsList(
 		return [payload, nativeMetadata] as const;
 	};
 	const apiKey = await ctx.getBearerApiKeyResolver(providerConfig.provider);
-	const [payload, nativeMetadata] = apiKey
-		? await withAuth(apiKey, key => attempt({ ...baseHeaders, Authorization: `Bearer ${key}` }))
-		: await attempt(baseHeaders);
+	const runAttempt = (base: string) =>
+		apiKey
+			? withAuth(apiKey, key => attempt(base, { ...baseHeaders, Authorization: `Bearer ${key}` }))
+			: attempt(base, baseHeaders);
+	let baseUrl = normalizedBaseUrl;
+	const [payload, nativeMetadata] = await (async () => {
+		let lastError: unknown;
+		for (const candidate of candidateBaseUrls) {
+			try {
+				const result = await runAttempt(candidate);
+				baseUrl = candidate;
+				return result;
+			} catch (error) {
+				lastError = error;
+			}
+		}
+		throw lastError;
+	})();
 	const models = payload.data ?? [];
 	const references = getBundledModelReferenceIndex();
 	const discovered: Model<Api>[] = [];

@@ -2123,6 +2123,37 @@ providers:
 		expect(fallback?.contextWindow).toBe(128000);
 	});
 
+	test("openai-models-list discovery falls back to the configured base when the /v1 probe 404s", async () => {
+		// Gateways like orq.ai serve `<base>/models` with no `/v1` prefix.
+		writeRawModelsJson({
+			"openai-test": {
+				baseUrl: "http://127.0.0.1:9996/v3/router",
+				api: "openai-completions",
+				auth: "none",
+				discovery: { type: "openai-models-list" },
+			},
+		});
+		const fetchMock: FetchImpl = async input => {
+			const url = String(input);
+			if (url === "http://127.0.0.1:9996/v3/router/v1/models") {
+				return new Response(JSON.stringify({ error: "Not Found" }), { status: 404 });
+			}
+			if (url === "http://127.0.0.1:9996/v3/router/models") {
+				return new Response(JSON.stringify({ data: [{ id: "gateway-model", context_length: 16385 }] }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		};
+		const registry = new ModelRegistry(authStorage, modelsJsonPath, { fetch: fetchMock });
+		await registry.refresh();
+		const model = registry.find("openai-test", "gateway-model");
+		expect(model?.contextWindow).toBe(16385);
+		// Runtime requests must reuse the base that actually answered.
+		expect(model?.baseUrl).toBe("http://127.0.0.1:9996/v3/router");
+	});
+
 	test("openai-models-list discovery enriches thin /v1/models payloads from the bundled reference catalog", async () => {
 		writeRawModelsJson({
 			"openai-test": {

@@ -615,6 +615,18 @@ providers:
       type: openai-models-list
 ```
 
+Discovery probes `<baseUrl>/v1/models` (appending `/v1` when missing) and falls back to `<baseUrl>/models` as configured, so gateways without a `/v1` prefix — e.g. orq.ai's router — work too:
+
+```yaml
+providers:
+  orq:
+    baseUrl: https://api.orq.ai/v3/router
+    api: openai-completions
+    apiKey: ORQ_API_KEY
+    discovery:
+      type: openai-models-list
+```
+
 The built-in vLLM provider can be pointed at a non-default endpoint without declaring a custom discovery type. OMP uses vLLM's `/v1/models` metadata and preserves vLLM's `max_model_len` field as the discovered context window.
 
 ```yaml
